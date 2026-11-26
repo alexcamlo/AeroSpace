@@ -16,6 +16,7 @@ import Common
 /// ```
 ///
 /// - `h_tiles`/`v_tiles` — tiling containers with the corresponding orientation
+/// - `h_accordion`/`v_accordion` — the same, but with the accordion layout. Not allowed for the root container
 /// - `1`, `2`, ... — named placeholder slots for windows. Windows fill the slots in the order the slots appear in
 ///   the tree (left to right, top to bottom); `others` swallows the remaining windows in order. The numbers just
 ///   name the slots: slot `1` is the master
@@ -38,11 +39,13 @@ struct LayoutSkeleton: Equatable, Sendable {
 
     struct Container: Equatable, Sendable {
         let orientation: Orientation
+        let layout: Layout
         let children: [Node]
         let weight: Double?
 
-        init(orientation: Orientation, children: [Node] = [], weight: Double? = nil) {
+        init(orientation: Orientation, layout: Layout = .tiles, children: [Node] = [], weight: Double? = nil) {
             self.orientation = orientation
+            self.layout = layout
             self.children = children
             self.weight = weight
         }
@@ -92,6 +95,10 @@ extension LayoutSkeleton.Container {
 // MARK: - Validation
 
 private func validateSkeleton(_ root: LayoutSkeleton.Container) throws {
+    // An accordion root pauses the normalization (see normalizeLayoutSkeleton), so it can't be declared
+    if root.layout != .tiles {
+        throw LayoutSkeletonParseError(description: "The root container must be 'h_tiles' or 'v_tiles'")
+    }
     var placeholders: Set<Int> = []
     var othersCount = 0
     func walk(_ container: LayoutSkeleton.Container) throws {
@@ -166,7 +173,7 @@ private struct InlineSkeletonParser {
     private mutating func parseContainer() throws -> LayoutSkeleton.Container {
         skipWhitespace()
         let identifier = parseIdentifier()
-        let orientation = try orientationOf(identifier)
+        let (orientation, layout) = try containerKindOf(identifier)
         skipWhitespace()
         try expect("[")
         var children: [LayoutSkeleton.Node] = []
@@ -192,7 +199,7 @@ private struct InlineSkeletonParser {
             throw error("'\(identifier)' must contain at least one child")
         }
         let weight = try parseOptionalWeight()
-        return LayoutSkeleton.Container(orientation: orientation, children: children, weight: weight)
+        return LayoutSkeleton.Container(orientation: orientation, layout: layout, children: children, weight: weight)
     }
 
     private mutating func parseNode() throws -> LayoutSkeleton.Node {
@@ -209,7 +216,7 @@ private struct InlineSkeletonParser {
         let identifier = parseIdentifier()
         switch identifier {
             case "others": return .others(weight: try parseOptionalWeight())
-            case "h_tiles", "v_tiles":
+            case "h_tiles", "v_tiles", "h_accordion", "v_accordion":
                 index = savedIndex
                 return .container(try parseContainer())
             default: throw error("Unexpected token \(identifier.singleQuoted)")
@@ -312,7 +319,7 @@ private struct IndentedSkeletonParser {
     private mutating func parseContainer(indent: Int) throws -> LayoutSkeleton.Container {
         let line = lines[index]
         let (token, weight) = try parseToken(line)
-        let orientation = try orientationOf(token)
+        let (orientation, layout) = try containerKindOf(token)
         index += 1
         var children: [LayoutSkeleton.Node] = []
         var childrenIndent: Int? = nil
@@ -326,7 +333,7 @@ private struct IndentedSkeletonParser {
         if children.isEmpty {
             throw error("'\(token)' must contain at least one child", line: line)
         }
-        return LayoutSkeleton.Container(orientation: orientation, children: children, weight: weight)
+        return LayoutSkeleton.Container(orientation: orientation, layout: layout, children: children, weight: weight)
     }
 
     private mutating func parseNode(indent: Int) throws -> LayoutSkeleton.Node {
@@ -364,13 +371,15 @@ private struct IndentedSkeletonParser {
     }
 }
 
-private func orientationOf(_ token: String) throws -> Orientation {
+private func containerKindOf(_ token: String) throws -> (Orientation, Layout) {
     switch token {
-        case "h_tiles": .h
-        case "v_tiles": .v
+        case "h_tiles": (.h, .tiles)
+        case "v_tiles": (.v, .tiles)
+        case "h_accordion": (.h, .accordion)
+        case "v_accordion": (.v, .accordion)
         default:
             throw LayoutSkeletonParseError(
-                description: "Expected 'h_tiles' or 'v_tiles'. Got: \(token.singleQuoted)",
+                description: "Expected 'h_tiles', 'v_tiles', 'h_accordion' or 'v_accordion'. Got: \(token.singleQuoted)",
             )
     }
 }

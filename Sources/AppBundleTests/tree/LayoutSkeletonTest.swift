@@ -21,6 +21,23 @@ struct LayoutSkeletonTest {
         )
     }
 
+    @Test func testParse_accordion() {
+        let expected = LayoutSkeleton(root: .init(
+            orientation: .h,
+            children: [
+                .placeholder(1),
+                .container(.init(orientation: .v, layout: .accordion, children: [.others()])),
+            ],
+        ))
+        assertEquals(parse("h_tiles[1, v_accordion[others]]"), expected)
+        assertEquals(parse("""
+            h_tiles
+              1
+              v_accordion
+                others
+            """), expected)
+    }
+
     @Test func testParse_indentedSyntax() {
         let skeleton = parse("""
             h_tiles
@@ -95,7 +112,8 @@ struct LayoutSkeletonTest {
         assertParseError("h_tiles[others, others]", "must appear exactly once")
         assertParseError("h_tiles[1, 1, others]", "Duplicate placeholder 1")
         assertParseError("h_tiles[0, others]", "start from 1")
-        assertParseError("columns[others]", "Expected 'h_tiles' or 'v_tiles'")
+        assertParseError("columns[others]", "Expected 'h_tiles', 'v_tiles', 'h_accordion' or 'v_accordion'")
+        assertParseError("h_accordion[1, others]", "root container must be")
         assertParseError("h_tiles[", "Unexpected end of input")
         assertParseError("h_tiles[1, others] v_tiles[others]", "trailing characters")
         assertParseError("h_tiles[1@0, others]", "Weight must be a positive number")
@@ -164,6 +182,19 @@ struct LayoutSkeletonTest {
         )
         assertShare(root.children[0], of: root.children, 0.6)
         assertShare(root.children[1], of: root.children, 0.4)
+    }
+
+    @Test func testNormalize_accordionStack() {
+        config.workspaceLayout = [name: skeleton("h_tiles[1, v_accordion[others]]")]
+        let workspace = Workspace.get(byName: name)
+        for id in uids(3) {
+            TestWindow.new(id: id, parent: workspace.rootTilingContainer)
+        }
+        workspace.normalizeContainers()
+        assertEquals(
+            workspace.rootTilingContainer.layoutDescription,
+            .h_tiles([.window(0), .v_accordion([.window(1), .window(2)])]),
+        )
     }
 
     @Test func testNormalize_weightsArePixelsNotFractions() {

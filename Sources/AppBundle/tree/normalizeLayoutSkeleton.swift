@@ -18,7 +18,7 @@ struct ResolvedLayoutNode {
 
     enum Kind {
         case window(Window)
-        case container(Orientation, children: [ResolvedLayoutNode])
+        case container(Orientation, Layout, children: [ResolvedLayoutNode])
     }
 }
 
@@ -41,7 +41,7 @@ extension LayoutSkeleton {
             passedPlaceholders: &passedPlaceholders,
             totalPlaceholders: root.placeholderCount,
         )
-        guard case .container(let orientation, let children)? = node?.kind else { return nil }
+        guard case .container(let orientation, _, let children)? = node?.kind else { return nil }
         return ResolvedLayoutSkeleton(orientation: orientation, children: children)
     }
 
@@ -109,7 +109,7 @@ extension LayoutSkeleton {
             // weight refers to the collapsed axis and is dropped
             case 1: ResolvedLayoutNode(kind: kinds[0], weight: container.weight.map { CGFloat($0) })
             default: ResolvedLayoutNode(
-                    kind: .container(container.orientation, children: zip(kinds, shareWeights(weights))
+                    kind: .container(container.orientation, container.layout, children: zip(kinds, shareWeights(weights))
                         .map { ResolvedLayoutNode(kind: $0.0, weight: $0.1) }),
                     weight: container.weight.map { CGFloat($0) },
                 )
@@ -185,9 +185,9 @@ extension TilingContainer {
             switch node.kind {
                 case .window(let window):
                     if child !== window { return false }
-                case .container(let orientation, let nodes):
+                case .container(let orientation, let layout, let nodes):
                     guard let container = child as? TilingContainer,
-                          container.layout == .tiles,
+                          container.layout == layout,
                           container.orientation == orientation,
                           container.matchesResolved(nodes) else { return false }
             }
@@ -222,8 +222,8 @@ extension TilingContainer {
             switch node.kind {
                 case .window(let window):
                     window.bind(to: self, adaptiveWeight: weight, index: INDEX_BIND_LAST)
-                case .container(let orientation, let children):
-                    let container = TilingContainer(parent: self, adaptiveWeight: weight, orientation, .tiles, index: INDEX_BIND_LAST)
+                case .container(let orientation, let layout, let children):
+                    let container = TilingContainer(parent: self, adaptiveWeight: weight, orientation, layout, index: INDEX_BIND_LAST)
                     let childRect = self.orientation == .h
                         ? ResolvedLayoutRect(width: rect.width * share, height: rect.height)
                         : ResolvedLayoutRect(width: rect.width, height: rect.height * share)
