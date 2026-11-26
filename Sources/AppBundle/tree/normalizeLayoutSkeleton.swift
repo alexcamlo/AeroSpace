@@ -15,6 +15,8 @@ struct ResolvedLayoutRect {
 struct ResolvedLayoutNode {
     let kind: Kind
     let weight: CGFloat? // nil means "no explicit weight". Resolved siblings always get a concrete weight
+    /// Position of the node in the skeleton (child indices from the root). nil for the windows swallowed by `others`
+    let path: [Int]?
 
     enum Kind {
         case window(Window)
@@ -24,6 +26,14 @@ struct ResolvedLayoutNode {
 
 private let skeletonReferenceRectKey = TreeNodeUserDataKey<ResolvedLayoutRect>(key: "skeletonReferenceRectKey")
 private let skeletonSourceKey = TreeNodeUserDataKey<LayoutSkeleton>(key: "skeletonSourceKey")
+private let skeletonSlotMemoryKey = TreeNodeUserDataKey<[[Int]: SkeletonSlotMemory]>(key: "skeletonSlotMemoryKey")
+
+/// What the user changed at runtime in a skeleton slot: the manually resized share of the parent's axis, and the
+/// layout toggled with the `layout` command. Survives tree rebuilds, so opening or closing a window doesn't reset it
+struct SkeletonSlotMemory: Equatable {
+    var share: CGFloat
+    var layout: Layout?
+}
 
 extension LayoutSkeleton {
     /// Substitute windows for the placeholder slots. Returns nil if the skeleton resolves to nothing.
@@ -36,6 +46,7 @@ extension LayoutSkeleton {
         var passedPlaceholders = 0
         let (node, _) = Self.resolveContainer(
             root,
+            path: [],
             windows: windows,
             index: &index,
             passedPlaceholders: &passedPlaceholders,
@@ -52,6 +63,7 @@ extension LayoutSkeleton {
         var passedPlaceholders = 0
         let (_, placeholderToWindow) = Self.resolveContainer(
             root,
+            path: [],
             windows: windows,
             index: &index,
             passedPlaceholders: &passedPlaceholders,
@@ -62,6 +74,7 @@ extension LayoutSkeleton {
 
     @MainActor private static func resolveContainer(
         _ container: Container,
+        path: [Int],
         windows: [Window],
         index: inout Int,
         passedPlaceholders: inout Int,
@@ -69,13 +82,15 @@ extension LayoutSkeleton {
     ) -> (ResolvedLayoutNode?, [Int: Window]) {
         var kinds: [ResolvedLayoutNode.Kind] = []
         var weights: [CGFloat?] = []
+        var paths: [[Int]?] = []
         var placeholderToWindow: [Int: Window] = [:]
-        for child in container.children {
+        for (childIndex, child) in container.children.enumerated() {
             switch child {
                 case .placeholder(let number, let weight):
                     if index < windows.count {
                         kinds.append(.window(windows[index]))
                         weights.append(weight.map { CGFloat($0) })
+                        paths.append(path + [childIndex])
                         placeholderToWindow[number] = windows[index]
                     }
                     index += 1
@@ -86,11 +101,13 @@ extension LayoutSkeleton {
                     for i in 0 ..< count {
                         kinds.append(.window(windows[index + i]))
                         weights.append(weight.map { CGFloat($0) })
+                        paths.append(nil)
                     }
                     index += count
                 case .container(let container):
                     let (node, innerPlaceholderToWindow) = Self.resolveContainer(
                         container,
+                        path: path + [childIndex],
                         windows: windows,
                         index: &index,
                         passedPlaceholders: &passedPlaceholders,
@@ -100,6 +117,7 @@ extension LayoutSkeleton {
                     if let node {
                         kinds.append(node.kind)
                         weights.append(node.weight)
+                        paths.append(node.path)
                     }
             }
         }
@@ -107,11 +125,13 @@ extension LayoutSkeleton {
             case 0: nil
             // Collapse containers with a single child. The child takes the container's weight: the child's own
             // weight refers to the collapsed axis and is dropped
-            case 1: ResolvedLayoutNode(kind: kinds[0], weight: container.weight.map { CGFloat($0) })
+            // The collapsed child also takes the container's path: it occupies the container's slot
+            case 1: ResolvedLayoutNode(kind: kinds[0], weight: container.weight.map { CGFloat($0) }, path: path)
             default: ResolvedLayoutNode(
-                    kind: .container(container.orientation, container.layout, children: zip(kinds, shareWeights(weights))
-                        .map { ResolvedLayoutNode(kind: $0.0, weight: $0.1) }),
+                    kind: .container(container.orientation, container.layout, children: zip(kinds, zip(shareWeights(weights), paths))
+                        .map { ResolvedLayoutNode(kind: $0.0, weight: $0.1.0, path: $0.1.1) }),
                     weight: container.weight.map { CGFloat($0) },
+                    path: path,
                 )
         }
         return (node, placeholderToWindow)
@@ -156,11 +176,19 @@ extension TilingContainer {
         // weights keeps manual resizing intact: a resize changes the weights but neither the skeleton, the shape
         // nor the monitor, so the tree isn't rebuilt.
         let reference = getUserData(key: skeletonReferenceRectKey.self)
-        let source = getUserData(key: skeletonSourceKey.self)
-        if matchesResolved(resolved.children),
-           source == skeleton,
-           let reference, reference.width == rect.width, reference.height == rect.height { return }
-        rebuildResolved(resolved.children, in: ResolvedLayoutRect(width: rect.width, height: rect.height))
+        let isUpToDate = getUserData(key: skeletonSourceKey.self) == skeleton &&
+            reference?.width == rect.width && reference?.height == rect.height
+        // The slot memory belongs to the skeleton and the monitor it was recorded for
+        var memory = isUpToDate ? getUserData(key: skeletonSlotMemoryKey.self) ?? [:] : [:]
+        if isUpToDate && matchesResolved(resolved.children) {
+            // Record only while the tree matches the skeleton. A broken shape (e.g. right after the master window
+            // closed) would record wrong shares
+            recordSlotMemory(resolved.children, into: &memory)
+            putUserData(key: skeletonSlotMemoryKey.self, data: memory)
+            return
+        }
+        rebuildResolved(resolved.children, in: ResolvedLayoutRect(width: rect.width, height: rect.height), memory: memory)
+        putUserData(key: skeletonSlotMemoryKey.self, data: memory)
         putUserData(key: skeletonReferenceRectKey.self, data: ResolvedLayoutRect(width: rect.width, height: rect.height))
         putUserData(key: skeletonSourceKey.self, data: skeleton)
     }
@@ -185,9 +213,9 @@ extension TilingContainer {
             switch node.kind {
                 case .window(let window):
                     if child !== window { return false }
-                case .container(let orientation, let layout, let nodes):
+                case .container(let orientation, _, let nodes):
+                    // The layout isn't part of the shape: the user may toggle it at runtime with the `layout` command
                     guard let container = child as? TilingContainer,
-                          container.layout == layout,
                           container.orientation == orientation,
                           container.matchesResolved(nodes) else { return false }
             }
@@ -195,7 +223,26 @@ extension TilingContainer {
         return true
     }
 
-    @MainActor private func rebuildResolved(_ nodes: [ResolvedLayoutNode], in rect: ResolvedLayoutRect) {
+    /// Must be called only when the tree matches `nodes`
+    @MainActor private func recordSlotMemory(_ nodes: [ResolvedLayoutNode], into memory: inout [[Int]: SkeletonSlotMemory]) {
+        let matched = children.prefix(nodes.count)
+        let total = matched.reduce(0) { $0 + $1.getWeight(orientation) }
+        for (child, node) in zip(matched, nodes) {
+            let container = child as? TilingContainer
+            if let path = node.path, total > 0 {
+                // A collapsed slot (e.g. the stack with a single window) has no container: keep the remembered layout
+                memory[path] = SkeletonSlotMemory(
+                    share: child.getWeight(orientation) / total,
+                    layout: container?.layout ?? memory[path]?.layout,
+                )
+            }
+            if case .container(_, _, let children) = node.kind {
+                container?.recordSlotMemory(children, into: &memory)
+            }
+        }
+    }
+
+    @MainActor private func rebuildResolved(_ nodes: [ResolvedLayoutNode], in rect: ResolvedLayoutRect, memory: [[Int]: SkeletonSlotMemory]) {
         let mostRecentWindow = mostRecentWindowRecursive
         // Invisible windows (e.g. windows of background macOS Spaces) are not part of the skeleton resolution,
         // but they must stay bound: they flip back to alive in place. Dead windows are unbound by the refresh
@@ -205,7 +252,7 @@ extension TilingContainer {
         for child in oldChildren {
             child.unbindFromParent()
         }
-        bindResolved(nodes, in: rect)
+        bindResolved(nodes, in: rect, memory: memory)
         for window in preservedWindows {
             window.bind(to: self, adaptiveWeight: WEIGHT_DOESNT_MATTER, index: INDEX_BIND_LAST)
         }
@@ -214,21 +261,34 @@ extension TilingContainer {
 
     /// Weights are pixels of the parent's axis, not fractions. `layoutTiles` normalizes the weights by adding an equal
     /// delta to each child, so fractions would be flattened to an equal split on the first layout pass
-    @MainActor private func bindResolved(_ nodes: [ResolvedLayoutNode], in rect: ResolvedLayoutRect) {
+    @MainActor private func bindResolved(_ nodes: [ResolvedLayoutNode], in rect: ResolvedLayoutRect, memory: [[Int]: SkeletonSlotMemory]) {
         let axisLength = orientation == .h ? rect.width : rect.height
-        for node in nodes {
-            let share = node.weight ?? 1
+        for (node, share) in zip(nodes, rememberedShares(nodes, memory)) {
             let weight = share * axisLength
             switch node.kind {
                 case .window(let window):
                     window.bind(to: self, adaptiveWeight: weight, index: INDEX_BIND_LAST)
                 case .container(let orientation, let layout, let children):
+                    let layout = node.path.flatMap { memory[$0]?.layout } ?? layout
                     let container = TilingContainer(parent: self, adaptiveWeight: weight, orientation, layout, index: INDEX_BIND_LAST)
                     let childRect = self.orientation == .h
                         ? ResolvedLayoutRect(width: rect.width * share, height: rect.height)
                         : ResolvedLayoutRect(width: rect.width, height: rect.height * share)
-                    container.bindResolved(children, in: childRect)
+                    container.bindResolved(children, in: childRect, memory: memory)
             }
         }
+    }
+
+    /// Remembered siblings get their remembered share. The rest of the axis is split among the other siblings in
+    /// proportion to their skeleton weights
+    private func rememberedShares(_ nodes: [ResolvedLayoutNode], _ memory: [[Int]: SkeletonSlotMemory]) -> [CGFloat] {
+        let resolved = nodes.map { $0.weight ?? 1 }
+        let remembered = nodes.map { $0.path.flatMap { memory[$0]?.share } }
+        let rememberedSum = remembered.compactMap { $0 }.reduce(0, +)
+        let restSum = zip(resolved, remembered).filter { $0.1 == nil }.reduce(0) { $0 + $1.0 }
+        if rememberedSum == 0 { return resolved }
+        if restSum == 0 { return remembered.map { ($0 ?? 0) / rememberedSum } }
+        if rememberedSum >= 1 { return resolved }
+        return zip(resolved, remembered).map { $0.1 ?? $0.0 / restSum * (1 - rememberedSum) }
     }
 }

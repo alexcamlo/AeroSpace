@@ -484,6 +484,100 @@ struct LayoutSkeletonTest {
         assertApproximatelyEqual(master.getWeight(.h), 0.7 * width)
     }
 
+    @Test func testNormalize_keepsRuntimeLayoutToggle() {
+        config.workspaceLayout = [name: skeleton("h_tiles[1, v_tiles[others]]")]
+        let workspace = Workspace.get(byName: name)
+        for id in uids(3) {
+            TestWindow.new(id: id, parent: workspace.rootTilingContainer)
+        }
+        workspace.normalizeContainers()
+        let root = workspace.rootTilingContainer
+        (root.children[1] as! TilingContainer).layout = .accordion // `layout accordion` on the stack
+        workspace.normalizeContainers()
+        assertEquals(root.layoutDescription, .h_tiles([.window(0), .v_accordion([.window(1), .window(2)])]))
+    }
+
+    /// A window opened outside of the stack (e.g. while the master is focused) breaks the shape and rebuilds the
+    /// tree. The rebuild must keep what the user changed at runtime
+    @Test func testNormalize_rebuildKeepsLayoutToggleAndManualResize() {
+        config.workspaceLayout = [name: skeleton("h_tiles[1@0.5, v_tiles[others]]")]
+        let workspace = Workspace.get(byName: name)
+        for id in uids(3) {
+            TestWindow.new(id: id, parent: workspace.rootTilingContainer)
+        }
+        workspace.normalizeContainers()
+        let root = workspace.rootTilingContainer
+        (root.children[1] as! TilingContainer).layout = .accordion
+        resizeMaster(root, share: 0.7)
+        assertShare(root.children[0], of: root.children, 0.7)
+        workspace.normalizeContainers() // Records the runtime changes
+
+        TestWindow.new(id: 3, parent: root)
+        workspace.normalizeContainers()
+        assertEquals(
+            root.layoutDescription,
+            .h_tiles([.window(0), .v_accordion([.window(1), .window(2), .window(3)])]),
+        )
+        assertShare(root.children[0], of: root.children, 0.7)
+    }
+
+    @Test func testNormalize_newMasterKeepsManualResize() {
+        config.workspaceLayout = [name: skeleton("h_tiles[1@0.5, v_tiles[others]]")]
+        let workspace = Workspace.get(byName: name)
+        for id in uids(3) {
+            TestWindow.new(id: id, parent: workspace.rootTilingContainer)
+        }
+        workspace.normalizeContainers()
+        let root = workspace.rootTilingContainer
+        resizeMaster(root, share: 0.7)
+        workspace.normalizeContainers()
+
+        _ = root.children[0].unbindFromParent() // The master window closes
+        workspace.normalizeContainers()
+        assertEquals(root.layoutDescription, .h_tiles([.window(1), .window(2)]))
+        assertShare(root.children[0], of: root.children, 0.7)
+    }
+
+    /// With two windows the stack collapses into a single window and its container is gone. The accordion toggle
+    /// must come back when the stack grows again
+    @Test func testNormalize_collapsedStackKeepsLayoutToggle() {
+        config.workspaceLayout = [name: skeleton("h_tiles[1, v_tiles[others]]")]
+        let workspace = Workspace.get(byName: name)
+        for id in uids(3) {
+            TestWindow.new(id: id, parent: workspace.rootTilingContainer)
+        }
+        workspace.normalizeContainers()
+        let root = workspace.rootTilingContainer
+        (root.children[1] as! TilingContainer).layout = .accordion
+        workspace.normalizeContainers()
+
+        _ = root.children[1].children.last?.unbindFromParent()
+        workspace.normalizeContainers()
+        assertEquals(root.layoutDescription, .h_tiles([.window(0), .window(1)]))
+
+        TestWindow.new(id: 3, parent: root)
+        workspace.normalizeContainers()
+        assertEquals(root.layoutDescription, .h_tiles([.window(0), .v_accordion([.window(1), .window(3)])]))
+    }
+
+    @Test func testNormalize_skeletonChangeResetsRuntimeChanges() {
+        config.workspaceLayout = [name: skeleton("h_tiles[1@0.5, v_tiles[others]]")]
+        let workspace = Workspace.get(byName: name)
+        for id in uids(3) {
+            TestWindow.new(id: id, parent: workspace.rootTilingContainer)
+        }
+        workspace.normalizeContainers()
+        let root = workspace.rootTilingContainer
+        (root.children[1] as! TilingContainer).layout = .accordion
+        resizeMaster(root, share: 0.7)
+        workspace.normalizeContainers()
+
+        config.workspaceLayout = [name: skeleton("h_tiles[1@0.6, v_tiles[others]]")] // reload-config with a change
+        workspace.normalizeContainers()
+        assertEquals(root.layoutDescription, .h_tiles([.window(0), .v_tiles([.window(1), .window(2)])]))
+        assertShare(root.children[0], of: root.children, 0.6)
+    }
+
     @Test func testNormalize_doesntAffectOtherWorkspaces() {
         config.workspaceLayout = [name: skeleton("h_tiles[1@0.6, v_tiles[others]]")]
         let workspace = Workspace.get(byName: name)
@@ -514,6 +608,12 @@ struct LayoutSkeletonTest {
             workspace.rootTilingContainer.layoutDescription,
             .h_accordion([.window(0), .window(1), .window(2)]),
         )
+    }
+
+    private func resizeMaster(_ root: TilingContainer, share: CGFloat) {
+        let total = root.children.reduce(0) { $0 + $1.getWeight(.h) }
+        root.children[0].setWeight(.h, total * share)
+        root.children[1].setWeight(.h, total * (1 - share))
     }
 
     private func assertShare(
