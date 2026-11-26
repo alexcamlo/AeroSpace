@@ -433,6 +433,8 @@ h_tiles
 ----
 
 - `h_tiles[...]` and `v_tiles[...]` are containers with a horizontal or vertical orientation
+- `h_accordion[...]` and `v_accordion[...]` are the same containers with the accordion layout. The root container must
+  be `h_tiles` or `v_tiles`
 - `1`, `2`, ... are named placeholder slots for windows. Windows fill the slots in the order the slots appear in the
   skeleton (left to right, top to bottom). The numbers just name the slots: slot `1` is the master
 - `others` swallows all the windows that aren't assigned to placeholder slots. It must appear exactly once, so no window
@@ -442,7 +444,12 @@ h_tiles
 Unfilled placeholders are collapsed. Containers with a single child are flattened, the same way as with
 <<normalization,`enable-normalization-flatten-containers`>>. A workspace with a declared layout is not affected by
 `enable-normalization-opposite-orientation-for-nested-containers` — the skeleton is the explicit source of truth.
-Accordion workspaces are left untouched.
+Workspaces whose root container is an accordion are left untouched, so `layout accordion` on the root pauses the
+declared layout and `layout tiles` brings it back.
+
+Runtime changes survive windows being opened and closed: manual resizing of placeholder slots and containers, and
+toggling a container's layout with the xref:commands.adoc#layout[layout] command. They are reset when the workspace's
+skeleton changes after `reload-config`, or when the monitor geometry changes.
 
 Examples:
 
@@ -474,6 +481,9 @@ h_tiles
     others
   1
 '''
+
+# Amethyst-like "two pane": the master on the left, the rest in an accordion on the right
+'4' = 'h_tiles[1, v_accordion[others]]'
 ----
 
 For one-line layouts there is a shorthand with brackets. The two declarations below are equivalent:
