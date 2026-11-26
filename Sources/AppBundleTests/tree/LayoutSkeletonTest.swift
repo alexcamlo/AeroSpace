@@ -703,6 +703,13 @@ struct LayoutSkeletonTest {
         )
     }
 
+    @Test func testSkeletonWorkspaceIgnoresDefaultRootAccordion() {
+        config.defaultRootContainerLayout = .accordion
+        config.workspaceLayout = [name: skeleton("h_tiles[1, v_accordion[others]]")]
+        assertEquals(Workspace.get(byName: name).rootTilingContainer.layout, .tiles)
+        assertEquals(Workspace.get(byName: "other").rootTilingContainer.layout, .accordion)
+    }
+
     @Test func testNormalize_skipsAccordion() {
         config.workspaceLayout = [name: skeleton("h_tiles[1@0.6, v_tiles[others]]")]
         let workspace = Workspace.get(byName: name)

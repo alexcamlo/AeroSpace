@@ -10,7 +10,9 @@ extension Workspace {
                     case .vertical: .v
                     case .auto: workspaceMonitorInfo.then { $0.width >= $0.height } ? .h : .v
                 }
-                return TilingContainer(parent: self, adaptiveWeight: 1, orientation, config.defaultRootContainerLayout, index: INDEX_BIND_LAST)
+                // An accordion root pauses a declared layout skeleton, so a skeleton workspace must start with tiles
+                let layout = config.workspaceLayout[name] != nil ? .tiles : config.defaultRootContainerLayout
+                return TilingContainer(parent: self, adaptiveWeight: 1, orientation, layout, index: INDEX_BIND_LAST)
             case 1:
                 return containers.singleOrNil().orDie()
             default:
