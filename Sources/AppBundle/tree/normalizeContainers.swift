@@ -22,7 +22,10 @@ extension TilingContainer {
     ///       Is it O(n^2) complexity?
     @MainActor fileprivate func unbindEmptyAndFlattenContainersRecursive() {
         if isRootContainer { // Special logic for root node to keep it always bound
-            if let child = children.singleOrNil() as? TilingContainer, config.enableNormalizationFlattenContainers {
+            // A declared layout skeleton rebuilds the root itself. Flattening would copy the child's layout into the
+            // root, and an accordion root pauses the skeleton (e.g. the master closes and the accordion stack remains)
+            let hasSkeleton = nodeWorkspace.map { config.workspaceLayout[$0.name] != nil } ?? false
+            if let child = children.singleOrNil() as? TilingContainer, config.enableNormalizationFlattenContainers, !hasSkeleton {
                 child.unbindFromParent()
                 for grandChild in child.children {
                     let data = grandChild.unbindFromParent()

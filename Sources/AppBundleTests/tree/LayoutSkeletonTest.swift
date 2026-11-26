@@ -538,6 +538,25 @@ struct LayoutSkeletonTest {
         assertShare(root.children[0], of: root.children, 0.7)
     }
 
+    /// When the master closes, only the stack container remains in the root. The root must not inherit the stack's
+    /// accordion layout: an accordion root pauses the skeleton
+    @Test func testNormalize_masterClosesWithAccordionStack() {
+        config.workspaceLayout = [name: skeleton("h_tiles[1@0.5, v_accordion[others]]")]
+        let workspace = Workspace.get(byName: name)
+        for id in uids(4) {
+            TestWindow.new(id: id, parent: workspace.rootTilingContainer)
+        }
+        workspace.normalizeContainers()
+        let root = workspace.rootTilingContainer
+        resizeMaster(root, share: 0.7)
+        workspace.normalizeContainers()
+
+        _ = root.children[0].unbindFromParent()
+        workspace.normalizeContainers()
+        assertEquals(root.layoutDescription, .h_tiles([.window(1), .v_accordion([.window(2), .window(3)])]))
+        assertShare(root.children[0], of: root.children, 0.7)
+    }
+
     /// With two windows the stack collapses into a single window and its container is gone. The accordion toggle
     /// must come back when the stack grows again
     @Test func testNormalize_collapsedStackKeepsLayoutToggle() {
