@@ -31,7 +31,7 @@ jobs:
         # Xcode versions:
         # - https://en.wikipedia.org/wiki/Xcode
         # - https://xcodereleases.com/?scope=release
-        os: [macos-15, macos-26, xcode-27]
+        os: [xcode-27] # fork: macos-15/26 runners are rarely acquired for this account, cancelled jobs fail the run
     name: build-debug
     runs-on: ${{ matrix.os }}
     steps:
@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, xcode-27]
+        os: [xcode-27] # fork: macos-15/26 runners are rarely acquired for this account, cancelled jobs fail the run
     name: build-release
     runs-on: ${{ matrix.os }}
     steps:
