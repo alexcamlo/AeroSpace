@@ -75,6 +75,32 @@ extension LayoutSkeleton {
 }
 
 extension LayoutSkeleton.Container {
+    func containsPlaceholder(_ number: Int) -> Bool {
+        children.contains {
+            switch $0 {
+                case .placeholder(let n, _): n == number
+                case .container(let container): container.containsPlaceholder(number)
+                case .others: false
+            }
+        }
+    }
+
+    /// Whether `others` comes after placeholder slot `1` in the tree order
+    var othersFollowsMainSlot: Bool {
+        var seenMainSlot = false
+        func walk(_ container: LayoutSkeleton.Container) -> Bool? {
+            for child in container.children {
+                switch child {
+                    case .placeholder(let number, _): if number == 1 { seenMainSlot = true }
+                    case .others: return seenMainSlot
+                    case .container(let container): if let result = walk(container) { return result }
+                }
+            }
+            return nil
+        }
+        return walk(self) ?? true
+    }
+
     /// The number of placeholder slots in the skeleton
     var placeholderCount: Int {
         var result = 0

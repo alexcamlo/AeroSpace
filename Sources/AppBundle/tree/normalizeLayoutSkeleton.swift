@@ -5,6 +5,7 @@ import Common
 struct ResolvedLayoutSkeleton {
     let orientation: Orientation
     let children: [ResolvedLayoutNode]
+    let mainWindows: [Window] // The windows in placeholder slot `1`
 }
 
 struct ResolvedLayoutRect {
@@ -27,6 +28,7 @@ struct ResolvedLayoutNode {
 private let skeletonReferenceRectKey = TreeNodeUserDataKey<ResolvedLayoutRect>(key: "skeletonReferenceRectKey")
 private let skeletonSourceKey = TreeNodeUserDataKey<LayoutSkeleton>(key: "skeletonSourceKey")
 private let skeletonSlotMemoryKey = TreeNodeUserDataKey<[[Int]: SkeletonSlotMemory]>(key: "skeletonSlotMemoryKey")
+private let skeletonMainWindowsKey = TreeNodeUserDataKey<Set<OpaqueWindowId>>(key: "skeletonMainWindowsKey")
 
 /// What the user changed at runtime in a skeleton slot: the manually resized share of the parent's axis, and the
 /// layout toggled with the `layout` command. Survives tree rebuilds, so opening or closing a window doesn't reset it
@@ -41,60 +43,77 @@ extension LayoutSkeleton {
     /// Windows fill the slots in the order the slots appear in the skeleton (the tree order), so the resolved tree
     /// preserves the visual order of the windows. The assignment is therefore a fixed point: it doesn't depend on
     /// the tree it produces, and repeated passes don't fight each other. `others` swallows the remaining windows.
-    @MainActor func resolve(windows: [Window]) -> ResolvedLayoutSkeleton? {
+    ///
+    /// Placeholder slot `1` (the main slot) takes `mainCount` windows. With more than one window, the slot becomes an
+    /// accordion container with the orientation opposite to its parent's.
+    @MainActor func resolve(windows: [Window], mainCount: Int = 1) -> ResolvedLayoutSkeleton? {
         var index = 0
         var passedPlaceholders = 0
-        let (node, _) = Self.resolveContainer(
+        let (node, placeholderToWindows) = Self.resolveContainer(
             root,
             path: [],
             windows: windows,
+            mainCount: mainCount,
             index: &index,
             passedPlaceholders: &passedPlaceholders,
-            totalPlaceholders: root.placeholderCount,
+            totalPlaceholders: totalSlots(mainCount: mainCount),
         )
         guard case .container(let orientation, _, let children)? = node?.kind else { return nil }
-        return ResolvedLayoutSkeleton(orientation: orientation, children: children)
+        return ResolvedLayoutSkeleton(orientation: orientation, children: children, mainWindows: placeholderToWindows[1] ?? [])
+    }
+
+    /// The number of windows that the placeholder slots take
+    private func totalSlots(mainCount: Int) -> Int {
+        root.placeholderCount + (root.containsPlaceholder(1) ? mainCount - 1 : 0)
     }
 
     /// The window that the given placeholder slot receives for the given visual order of windows.
     /// Used by `promote` to find the current master (the window in slot `1`).
-    @MainActor func windowInPlaceholder(_ number: Int, windows: [Window]) -> Window? {
+    @MainActor func windowInPlaceholder(_ number: Int, windows: [Window], mainCount: Int = 1) -> Window? {
         var index = 0
         var passedPlaceholders = 0
-        let (_, placeholderToWindow) = Self.resolveContainer(
+        let (_, placeholderToWindows) = Self.resolveContainer(
             root,
             path: [],
             windows: windows,
+            mainCount: mainCount,
             index: &index,
             passedPlaceholders: &passedPlaceholders,
-            totalPlaceholders: root.placeholderCount,
+            totalPlaceholders: totalSlots(mainCount: mainCount),
         )
-        return placeholderToWindow[number]
+        return placeholderToWindows[number]?.first
     }
 
     @MainActor private static func resolveContainer(
         _ container: Container,
         path: [Int],
         windows: [Window],
+        mainCount: Int,
         index: inout Int,
         passedPlaceholders: inout Int,
         totalPlaceholders: Int,
-    ) -> (ResolvedLayoutNode?, [Int: Window]) {
+    ) -> (ResolvedLayoutNode?, [Int: [Window]]) {
         var kinds: [ResolvedLayoutNode.Kind] = []
         var weights: [CGFloat?] = []
         var paths: [[Int]?] = []
-        var placeholderToWindow: [Int: Window] = [:]
+        var placeholderToWindows: [Int: [Window]] = [:]
         for (childIndex, child) in container.children.enumerated() {
             switch child {
                 case .placeholder(let number, let weight):
-                    if index < windows.count {
-                        kinds.append(.window(windows[index]))
+                    let slotSize = number == 1 ? mainCount : 1
+                    let slotWindows = Array(windows[min(index, windows.count) ..< min(index + slotSize, windows.count)])
+                    if !slotWindows.isEmpty {
+                        kinds.append(slotWindows.count == 1
+                            ? .window(slotWindows[0])
+                            : .container(container.orientation.opposite, .accordion, children: slotWindows.map {
+                                ResolvedLayoutNode(kind: .window($0), weight: 1.0 / CGFloat(slotWindows.count), path: nil)
+                            }))
                         weights.append(weight.map { CGFloat($0) })
                         paths.append(path + [childIndex])
-                        placeholderToWindow[number] = windows[index]
+                        placeholderToWindows[number] = slotWindows
                     }
-                    index += 1
-                    passedPlaceholders += 1
+                    index += slotSize
+                    passedPlaceholders += slotSize
                 case .others(let weight):
                     // The windows that remain after every placeholder slot takes one window each
                     let count = max(0, windows.count - (totalPlaceholders - passedPlaceholders) - index)
@@ -109,11 +128,12 @@ extension LayoutSkeleton {
                         container,
                         path: path + [childIndex],
                         windows: windows,
+                        mainCount: mainCount,
                         index: &index,
                         passedPlaceholders: &passedPlaceholders,
                         totalPlaceholders: totalPlaceholders,
                     )
-                    placeholderToWindow.merge(innerPlaceholderToWindow) { _, new in new }
+                    placeholderToWindows.merge(innerPlaceholderToWindow) { _, new in new }
                     if let node {
                         kinds.append(node.kind)
                         weights.append(node.weight)
@@ -134,7 +154,7 @@ extension LayoutSkeleton {
                     path: path,
                 )
         }
-        return (node, placeholderToWindow)
+        return (node, placeholderToWindows)
     }
 
     /// Explicit weights are the shares of the parent's axis. The rest of the axis is split equally among the siblings
@@ -166,8 +186,6 @@ extension TilingContainer {
     @MainActor func normalizeLayoutSkeleton(_ skeleton: LayoutSkeleton) {
         guard isRootContainer, layout == .tiles else { return }
         let windows = tilingWindowsInVisualOrder()
-        guard !windows.isEmpty, let resolved = skeleton.resolve(windows: windows) else { return }
-        forceOrientation(resolved.orientation)
         let rect = nodeWorkspace.orDie().workspaceMonitorInfo.visibleRectPaddedByOuterGaps
         // Weights are pixels of the parent's axis (see bindResolved). The tree must be rebuilt when the skeleton
         // changed since the last rebuild (e.g. the config was reloaded with different weights), or when the monitor
@@ -178,7 +196,12 @@ extension TilingContainer {
         let reference = getUserData(key: skeletonReferenceRectKey.self)
         let isUpToDate = getUserData(key: skeletonSourceKey.self) == skeleton &&
             reference?.width == rect.width && reference?.height == rect.height
-        // The slot memory belongs to the skeleton and the monitor it was recorded for
+        // The slot memory and the main windows belong to the skeleton and the monitor they were recorded for
+        if !isUpToDate { _ = cleanUserData(key: skeletonMainWindowsKey.self) }
+        guard !windows.isEmpty,
+              let resolved = skeleton.resolve(windows: windows, mainCount: skeletonMainCount(windows: windows)) else { return }
+        forceOrientation(resolved.orientation)
+        putUserData(key: skeletonMainWindowsKey.self, data: Set(resolved.mainWindows.map(\.windowId)))
         var memory = isUpToDate ? getUserData(key: skeletonSlotMemoryKey.self) ?? [:] : [:]
         if isUpToDate && matchesResolved(resolved.children) {
             // Record only while the tree matches the skeleton. A broken shape (e.g. right after the master window
@@ -191,6 +214,18 @@ extension TilingContainer {
         putUserData(key: skeletonSlotMemoryKey.self, data: memory)
         putUserData(key: skeletonReferenceRectKey.self, data: ResolvedLayoutRect(width: rect.width, height: rect.height))
         putUserData(key: skeletonSourceKey.self, data: skeleton)
+    }
+
+    /// The windows of placeholder slot `1` as of the last layout pass. Changed by `move` across the main slot boundary
+    @MainActor var skeletonMainWindowIds: Set<OpaqueWindowId> {
+        get { getUserData(key: skeletonMainWindowsKey.self) ?? [] }
+        set { putUserData(key: skeletonMainWindowsKey.self, data: newValue) }
+    }
+
+    /// How many windows placeholder slot `1` takes. Shrinks when its windows close, so no other window is pulled in
+    @MainActor func skeletonMainCount(windows: [Window]) -> Int {
+        let main = skeletonMainWindowIds
+        return max(1, windows.count(where: { main.contains($0.windowId) }))
     }
 
     @MainActor func tilingWindowsInVisualOrder() -> [Window] {
@@ -290,5 +325,23 @@ extension TilingContainer {
         if restSum == 0 { return remembered.map { ($0 ?? 0) / rememberedSum } }
         if rememberedSum >= 1 { return resolved }
         return zip(resolved, remembered).map { $0.1 ?? $0.0 / restSum * (1 - rememberedSum) }
+    }
+}
+
+extension Workspace {
+    /// A new window opened next to a window of placeholder slot `1` must not join the main windows: bind it right
+    /// outside of them, on the side where the rest of the windows are
+    @MainActor func skeletonBindingDataForNewWindow(nextTo mru: Window) -> BindingData? {
+        let root = rootTilingContainer
+        let main = root.skeletonMainWindowIds
+        guard let skeleton = config.workspaceLayout[name], root.layout == .tiles, main.contains(mru.windowId) else { return nil }
+        var mainNode: TreeNode = mru
+        while let parent = mainNode.parent as? TilingContainer, parent !== root,
+              parent.allLeafWindowsRecursive.allSatisfy({ main.contains($0.windowId) })
+        {
+            mainNode = parent
+        }
+        guard let parent = mainNode.parent as? TilingContainer, let index = mainNode.ownIndex(in: .all) else { return nil }
+        return BindingData(parent: parent, adaptiveWeight: WEIGHT_AUTO, index: index + (skeleton.root.othersFollowsMainSlot ? 1 : 0))
     }
 }

@@ -597,6 +597,94 @@ struct LayoutSkeletonTest {
         assertShare(root.children[0], of: root.children, 0.6)
     }
 
+    // MARK: - Main slot with several windows
+
+    /// `h_tiles[0, v_accordion[1, 2, 3]]`
+    private func twoPaneWorkspace() -> (Workspace, [TestWindow]) {
+        config.workspaceLayout = [name: skeleton("h_tiles[1, v_accordion[others]]")]
+        let workspace = Workspace.get(byName: name)
+        let windows = uids(4).map { TestWindow.new(id: $0, parent: workspace.rootTilingContainer) }
+        workspace.normalizeContainers()
+        return (workspace, windows)
+    }
+
+    private func move(_ window: Window, _ direction: String, _ workspace: Workspace) async {
+        assertEquals(window.focusWindow(), true)
+        await parseCommand("move \(direction)").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        workspace.normalizeContainers()
+    }
+
+    @Test func testMove_joinsMainSlot() async {
+        let (workspace, windows) = twoPaneWorkspace()
+        await move(windows[2], "left", workspace)
+        assertEquals(
+            workspace.rootTilingContainer.layoutDescription,
+            .h_tiles([.v_accordion([.window(0), .window(2)]), .v_accordion([.window(1), .window(3)])]),
+        )
+        assertEquals(globalFocus.windowOrNil?.windowId, 2)
+    }
+
+    @Test func testMove_leavesMainSlotToTheTopOfTheStack() async {
+        let (workspace, windows) = twoPaneWorkspace()
+        await move(windows[2], "left", workspace)
+        await move(windows[2], "right", workspace)
+        assertEquals(
+            workspace.rootTilingContainer.layoutDescription,
+            .h_tiles([.window(0), .v_accordion([.window(2), .window(1), .window(3)])]),
+        )
+    }
+
+    @Test func testMove_onlyMainWindowSwapsWithTheTopOfTheStack() async {
+        let (workspace, windows) = twoPaneWorkspace()
+        await move(windows[0], "right", workspace)
+        assertEquals(
+            workspace.rootTilingContainer.layoutDescription,
+            .h_tiles([.window(1), .v_accordion([.window(0), .window(2), .window(3)])]),
+        )
+    }
+
+    @Test func testMove_withinTheStackKeepsTheMainSlot() async {
+        let (workspace, windows) = twoPaneWorkspace()
+        await move(windows[2], "down", workspace)
+        assertEquals(
+            workspace.rootTilingContainer.layoutDescription,
+            .h_tiles([.window(0), .v_accordion([.window(1), .window(3), .window(2)])]),
+        )
+    }
+
+    @Test func testMove_lastStackWindowDoesntJoinTheMainSlot() async {
+        config.workspaceLayout = [name: skeleton("h_tiles[1, v_accordion[others]]")]
+        let workspace = Workspace.get(byName: name)
+        let windows = uids(2).map { TestWindow.new(id: $0, parent: workspace.rootTilingContainer) }
+        workspace.normalizeContainers()
+        await move(windows[1], "left", workspace)
+        assertEquals(workspace.rootTilingContainer.layoutDescription, .h_tiles([.window(1), .window(0)]))
+    }
+
+    @Test func testMainSlotShrinksWhenItsWindowCloses() async {
+        let (workspace, windows) = twoPaneWorkspace()
+        await move(windows[2], "left", workspace)
+        windows[2].unbindFromParent()
+        workspace.normalizeContainers()
+        assertEquals(
+            workspace.rootTilingContainer.layoutDescription,
+            .h_tiles([.window(0), .v_accordion([.window(1), .window(3)])]),
+        )
+    }
+
+    @Test func testNewWindowNextToTheMainSlotGoesToTheStack() async {
+        let (workspace, windows) = twoPaneWorkspace()
+        await move(windows[2], "left", workspace)
+        let data = workspace.skeletonBindingDataForNewWindow(nextTo: windows[0]).orDie()
+        let newWindow = TestWindow.new(id: 9, parent: workspace.floatingWindowsContainer)
+        newWindow.bind(to: data.parent, adaptiveWeight: data.adaptiveWeight, index: data.index)
+        workspace.normalizeContainers()
+        assertEquals(
+            workspace.rootTilingContainer.layoutDescription,
+            .h_tiles([.v_accordion([.window(0), .window(2)]), .v_accordion([.window(9), .window(1), .window(3)])]),
+        )
+    }
+
     @Test func testNormalize_doesntAffectOtherWorkspaces() {
         config.workspaceLayout = [name: skeleton("h_tiles[1@0.6, v_tiles[others]]")]
         let workspace = Workspace.get(byName: name)

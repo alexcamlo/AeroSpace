@@ -447,6 +447,12 @@ Unfilled placeholders are collapsed. Containers with a single child are flattene
 Workspaces whose root container is an accordion are left untouched, so `layout accordion` on the root pauses the
 declared layout and `layout tiles` brings it back.
 
+Placeholder slot `1` (the main slot) can hold several windows. xref:commands.adoc#move[move] a window into the main
+slot to add it, and out of the main slot to remove it. With several windows, the main slot is an accordion with the
+orientation opposite to its parent's, and `layout tiles` turns it into tiles. Moving the only main window out of the
+slot swaps it with the nearest window in the move direction. New windows never join the main slot, and closing a main
+window doesn't pull another window in.
+
 Runtime changes survive windows being opened and closed: manual resizing of placeholder slots and containers, and
 toggling a container's layout with the xref:commands.adoc#layout[layout] command. They are reset when the workspace's
 skeleton changes after `reload-config`, or when the monitor geometry changes.

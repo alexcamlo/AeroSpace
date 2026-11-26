@@ -21,6 +21,7 @@ struct MoveCommand: Command {
         switch currentWindow.windowParentCases {
             case nil: return .fail
             case .tilingContainer(let parent):
+                if moveAcrossSkeletonMainSlot(currentWindow, direction, target.workspace) { return .succ }
                 guard let indexOfCurrent = currentWindow.ownIndex(in: .all) else { return .fail(io.err(bugPrompt())) }
                 if parent.orientation == direction.orientation,
                    let siblingIndex = parent.inhabitedSiblingIndex(of: indexOfCurrent, in: direction)
@@ -44,6 +45,46 @@ struct MoveCommand: Command {
                 return .fail(io.err(bugPrompt())) // Impossible
         }
     }
+}
+
+/// On a workspace with a layout skeleton, moving a window across the boundary of placeholder slot `1` (the main slot)
+/// changes which windows the slot takes: a window moved into it joins the main windows, a window moved out of it
+/// leaves them. The only main window swaps with the nearest window of the slot it's moved to. The skeleton
+/// normalization then reshapes the tree. Returns false if the move doesn't cross the boundary.
+@MainActor private func moveAcrossSkeletonMainSlot(_ window: Window, _ direction: CardinalDirection, _ workspace: Workspace) -> Bool {
+    let root = workspace.rootTilingContainer
+    guard config.workspaceLayout[workspace.name] != nil, root.layout == .tiles, // An accordion root pauses the skeleton
+          let (parent, ownIndex, neighborIndex) = window.closestParent(hasInhabitedChildrenInDirection: direction, withLayout: nil)
+    else { return false }
+    let main = root.skeletonMainWindowIds
+    let ownNode = parent.children[ownIndex]
+    let neighborNode = parent.children[neighborIndex]
+    let neighborWindows = neighborNode.allLeafWindowsRecursive
+    switch (main.contains(window.windowId), neighborWindows.contains { main.contains($0.windowId) }) {
+        case (false, true): // Join the main windows: land next to them on the side the window comes from
+            // Keep at least one window outside of the main slot. Otherwise the plain move swaps the windows
+            guard root.tilingWindowsInVisualOrder().count(where: { !main.contains($0.windowId) }) > 1 else { return false }
+            window.unbindFromParent()
+            guard let mainIndex = neighborNode.ownIndex(in: .all) else { return false }
+            window.bind(to: parent, adaptiveWeight: WEIGHT_AUTO, index: mainIndex + (direction.isPositive ? 0 : 1))
+            root.skeletonMainWindowIds = main.union([window.windowId])
+        case (true, false):
+            let windows = root.tilingWindowsInVisualOrder()
+            if root.skeletonMainCount(windows: windows) > 1 { // Leave the main windows: land next to them, facing the move
+                window.unbindFromParent()
+                guard let groupIndex = ownNode.ownIndex(in: .all) else { return false }
+                window.bind(to: parent, adaptiveWeight: WEIGHT_AUTO, index: groupIndex + (direction.isPositive ? 1 : 0))
+                root.skeletonMainWindowIds = main.subtracting([window.windowId])
+            } else { // The only main window: swap with the nearest window in the move direction
+                let neighbors = direction.isPositive ? windows : windows.reversed()
+                guard let nearest = neighbors.first(where: { $0 !== window && neighborWindows.contains($0) }) else { return false }
+                swapWindows(mruDominant: window, nearest)
+                root.skeletonMainWindowIds = [nearest.windowId]
+            }
+        default:
+            return false
+    }
+    return true
 }
 
 @MainActor private func hitWorkspaceBoundaries(
