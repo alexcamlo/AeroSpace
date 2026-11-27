@@ -597,6 +597,29 @@ struct LayoutSkeletonTest {
         assertShare(root.children[0], of: root.children, 0.6)
     }
 
+    /// The remembered shares of slots `1` and `2` fill the whole axis. The `others` stack that appears later must
+    /// still get room, while the remembered 0.7/0.3 proportion of the slots is kept
+    @Test func testNormalize_rememberedSharesMakeRoomForNewSibling() {
+        config.workspaceLayout = [name: skeleton("h_tiles[1, 2, v_tiles[others]]")]
+        let workspace = Workspace.get(byName: name)
+        for id in uids(2) {
+            TestWindow.new(id: id, parent: workspace.rootTilingContainer)
+        }
+        workspace.normalizeContainers()
+        let root = workspace.rootTilingContainer
+        resizeMaster(root, share: 0.7)
+        workspace.normalizeContainers()
+
+        TestWindow.new(id: 2, parent: root)
+        TestWindow.new(id: 3, parent: root)
+        workspace.normalizeContainers()
+        assertEquals(root.layoutDescription, .h_tiles([.window(0), .window(1), .v_tiles([.window(2), .window(3)])]))
+        // Remembered 0.7 + 0.3 and the skeleton share 1/3 of `others`, normalized together
+        assertShare(root.children[0], of: root.children, 0.7 / (4.0 / 3))
+        assertShare(root.children[1], of: root.children, 0.3 / (4.0 / 3))
+        assertShare(root.children[2], of: root.children, 0.25)
+    }
+
     // MARK: - Main slot with several windows
 
     /// `h_tiles[0, v_accordion[1, 2, 3]]`
@@ -682,6 +705,17 @@ struct LayoutSkeletonTest {
         assertEquals(
             workspace.rootTilingContainer.layoutDescription,
             .h_tiles([.v_accordion([.window(0), .window(2)]), .v_accordion([.window(9), .window(1), .window(3)])]),
+        )
+    }
+
+    @Test func testMainSlotSurvivesMonitorGeometryChange() async {
+        let (workspace, windows) = twoPaneWorkspace()
+        await move(windows[2], "left", workspace)
+        config.gaps.outer.left = .constant(100) // Shrinks the visible area like a display change would
+        workspace.normalizeContainers()
+        assertEquals(
+            workspace.rootTilingContainer.layoutDescription,
+            .h_tiles([.v_accordion([.window(0), .window(2)]), .v_accordion([.window(1), .window(3)])]),
         )
     }
 
