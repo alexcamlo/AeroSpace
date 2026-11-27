@@ -38,7 +38,7 @@ struct PromoteCommand: Command {
     @MainActor
     private func resolveMaster(in workspace: Workspace) -> Window? {
         let windows = workspace.rootTilingContainer.tilingWindowsInVisualOrder()
-        if let skeleton = config.workspaceLayout[workspace.name] {
+        if let skeleton = workspace.layoutSkeleton {
             let mainCount = workspace.rootTilingContainer.skeletonMainCount(windows: windows)
             return skeleton.windowInPlaceholder(1, windows: windows, mainCount: mainCount)
         }

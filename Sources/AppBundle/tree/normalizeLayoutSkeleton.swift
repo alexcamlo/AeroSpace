@@ -334,7 +334,7 @@ extension Workspace {
     @MainActor func skeletonBindingDataForNewWindow(nextTo mru: Window) -> BindingData? {
         let root = rootTilingContainer
         let main = root.skeletonMainWindowIds
-        guard let skeleton = config.workspaceLayout[name], root.layout == .tiles, main.contains(mru.windowId) else { return nil }
+        guard let skeleton = activeLayoutSkeleton, main.contains(mru.windowId) else { return nil }
         var mainNode: TreeNode = mru
         while let parent = mainNode.parent as? TilingContainer, parent !== root,
               parent.allLeafWindowsRecursive.allSatisfy({ main.contains($0.windowId) })

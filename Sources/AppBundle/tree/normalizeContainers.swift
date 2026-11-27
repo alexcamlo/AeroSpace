@@ -3,7 +3,7 @@ extension Workspace {
         let root = rootTilingContainer
         root.unbindEmptyAndFlattenContainersRecursive()
         // rootTilingContainer.deriveAxLifeStatusRecursive()
-        if let skeleton = config.workspaceLayout[name] {
+        if let skeleton = layoutSkeleton {
             // The skeleton is an explicit structure. Don't let the generic normalizations fight with it
             root.normalizeLayoutSkeleton(skeleton)
         } else if config.enableNormalizationOppositeOrientationForNestedContainers {
@@ -24,7 +24,7 @@ extension TilingContainer {
         if isRootContainer { // Special logic for root node to keep it always bound
             // A declared layout skeleton rebuilds the root itself. Flattening would copy the child's layout into the
             // root, and an accordion root pauses the skeleton (e.g. the master closes and the accordion stack remains)
-            let hasSkeleton = nodeWorkspace.map { config.workspaceLayout[$0.name] != nil } ?? false
+            let hasSkeleton = nodeWorkspace?.layoutSkeleton != nil
             if let child = children.singleOrNil() as? TilingContainer, config.enableNormalizationFlattenContainers, !hasSkeleton {
                 child.unbindFromParent()
                 for grandChild in child.children {

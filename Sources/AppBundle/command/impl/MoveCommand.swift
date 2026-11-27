@@ -53,7 +53,7 @@ struct MoveCommand: Command {
 /// normalization then reshapes the tree. Returns false if the move doesn't cross the boundary.
 @MainActor private func moveAcrossSkeletonMainSlot(_ window: Window, _ direction: CardinalDirection, _ workspace: Workspace) -> Bool {
     let root = workspace.rootTilingContainer
-    guard config.workspaceLayout[workspace.name] != nil, root.layout == .tiles, // An accordion root pauses the skeleton
+    guard workspace.activeLayoutSkeleton != nil,
           let (parent, ownIndex, neighborIndex) = window.closestParent(hasInhabitedChildrenInDirection: direction, withLayout: nil)
     else { return false }
     let main = root.skeletonMainWindowIds
@@ -64,16 +64,18 @@ struct MoveCommand: Command {
         case (false, true): // Join the main windows: land next to them on the side the window comes from
             // Keep at least one window outside of the main slot. Otherwise the plain move swaps the windows
             guard root.tilingWindowsInVisualOrder().count(where: { !main.contains($0.windowId) }) > 1 else { return false }
+            // Unbinding the window shifts the neighbor left when the window is its preceding sibling
+            let mainIndex = neighborIndex - (ownNode === window && ownIndex < neighborIndex ? 1 : 0)
             window.unbindFromParent()
-            guard let mainIndex = neighborNode.ownIndex(in: .all) else { return false }
             window.bind(to: parent, adaptiveWeight: WEIGHT_AUTO, index: mainIndex + (direction.isPositive ? 0 : 1))
             root.skeletonMainWindowIds = main.union([window.windowId])
         case (true, false):
             let windows = root.tilingWindowsInVisualOrder()
             if root.skeletonMainCount(windows: windows) > 1 { // Leave the main windows: land next to them, facing the move
+                // The main group must be a container around the window, so it stays put when the window leaves it
+                guard ownNode !== window else { return false }
                 window.unbindFromParent()
-                guard let groupIndex = ownNode.ownIndex(in: .all) else { return false }
-                window.bind(to: parent, adaptiveWeight: WEIGHT_AUTO, index: groupIndex + (direction.isPositive ? 1 : 0))
+                window.bind(to: parent, adaptiveWeight: WEIGHT_AUTO, index: ownIndex + (direction.isPositive ? 1 : 0))
                 root.skeletonMainWindowIds = main.subtracting([window.windowId])
             } else { // The only main window: swap with the nearest window in the move direction
                 let neighbors = direction.isPositive ? windows : windows.reversed()

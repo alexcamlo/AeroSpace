@@ -1,6 +1,15 @@
 import Common
 
 extension Workspace {
+    /// The `[workspace-layout]` skeleton declared for this workspace
+    @MainActor var layoutSkeleton: LayoutSkeleton? { config.workspaceLayout[name] }
+
+    /// The declared skeleton while it is in effect. An accordion root pauses it
+    @MainActor var activeLayoutSkeleton: LayoutSkeleton? {
+        guard let skeleton = layoutSkeleton, rootTilingContainer.layout == .tiles else { return nil }
+        return skeleton
+    }
+
     @MainActor var rootTilingContainer: TilingContainer {
         let containers = children.filterIsInstance(of: TilingContainer.self)
         switch containers.count {
@@ -11,7 +20,7 @@ extension Workspace {
                     case .auto: workspaceMonitorInfo.then { $0.width >= $0.height } ? .h : .v
                 }
                 // An accordion root pauses a declared layout skeleton, so a skeleton workspace must start with tiles
-                let layout = config.workspaceLayout[name] != nil ? .tiles : config.defaultRootContainerLayout
+                let layout = layoutSkeleton != nil ? .tiles : config.defaultRootContainerLayout
                 return TilingContainer(parent: self, adaptiveWeight: 1, orientation, layout, index: INDEX_BIND_LAST)
             case 1:
                 return containers.singleOrNil().orDie()
