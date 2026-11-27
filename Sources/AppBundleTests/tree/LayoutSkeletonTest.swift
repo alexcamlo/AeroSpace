@@ -853,16 +853,11 @@ struct LayoutSkeletonTest {
         assertEquals(root.layoutDescription, .h_tiles([.v_tiles([.window(0), .window(1)]), .v_accordion([.window(2), .window(3), .window(4)])]))
 
         await move(windows[2], "left", workspace)
-        // The moved window is bound next to the whole `v_tiles[1, 2]` container, after slot `2` in the visual order.
-        // The main slot takes the first two windows of the visual order, so window 1 (slot `2`) joins the main slot
-        // and the moved window 2 lands in slot `2`
-        withKnownIssue("Joining a main slot that shares a nested container with another slot pulls in the wrong window") {
-            assertEquals(
-                root.layoutDescription,
-                .h_tiles([.v_tiles([.h_accordion([.window(0), .window(2)]), .window(1)]), .v_accordion([.window(3), .window(4)])]),
-            )
-            assertEquals(root.skeletonMainWindowIds, [0, 2])
-        }
+        assertEquals(
+            root.layoutDescription,
+            .h_tiles([.v_tiles([.h_accordion([.window(0), .window(2)]), .window(1)]), .v_accordion([.window(3), .window(4)])]),
+        )
+        assertEquals(root.skeletonMainWindowIds, [0, 2])
     }
 
     /// `v_tiles[1, h_accordion[others]]`

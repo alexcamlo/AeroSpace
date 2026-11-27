@@ -64,10 +64,19 @@ struct MoveCommand: Command {
         case (false, true): // Join the main windows: land next to them on the side the window comes from
             // Keep at least one window outside of the main slot. Otherwise the plain move swaps the windows
             guard root.tilingWindowsInVisualOrder().count(where: { !main.contains($0.windowId) }) > 1 else { return false }
-            // Unbinding the window shifts the neighbor left when the window is its preceding sibling
-            let mainIndex = neighborIndex - (ownNode === window && ownIndex < neighborIndex ? 1 : 0)
+            // Descend to the main group, so the window lands next to the main windows in the visual order, not next to
+            // other slots that share a container with them
+            var mainNode = neighborNode
+            while !mainNode.allLeafWindowsRecursive.allSatisfy({ main.contains($0.windowId) }),
+                  let child = mainNode.children.first(where: { $0.allLeafWindowsRecursive.contains { main.contains($0.windowId) } })
+            {
+                mainNode = child
+            }
+            guard let mainParent = mainNode.parent as? TilingContainer, var mainIndex = mainNode.ownIndex(in: .all) else { return false }
+            // Unbinding the window shifts the main node left when the window is its preceding sibling
+            if mainParent === parent && ownNode === window && ownIndex < mainIndex { mainIndex -= 1 }
             window.unbindFromParent()
-            window.bind(to: parent, adaptiveWeight: WEIGHT_AUTO, index: mainIndex + (direction.isPositive ? 0 : 1))
+            window.bind(to: mainParent, adaptiveWeight: WEIGHT_AUTO, index: mainIndex + (direction.isPositive ? 0 : 1))
             root.skeletonMainWindowIds = main.union([window.windowId])
         case (true, false):
             let windows = root.tilingWindowsInVisualOrder()
