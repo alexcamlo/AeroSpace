@@ -766,6 +766,131 @@ struct LayoutSkeletonTest {
     private func uids(_ count: UInt64, offset: UInt64 = 0) -> [OpaqueWindowId] {
         (offset ..< offset + count).map { OpaqueWindowId($0) }
     }
+
+    // MARK: - Main slot coverage: nested slot, vertical skeleton, `others` before the main slot
+
+    private func skeletonWorkspace(_ source: String, windows count: UInt64) -> (Workspace, [TestWindow]) {
+        config.workspaceLayout = [name: skeleton(source)]
+        let workspace = Workspace.get(byName: name)
+        let windows = uids(count).map { TestWindow.new(id: $0, parent: workspace.rootTilingContainer) }
+        workspace.normalizeContainers()
+        return (workspace, windows)
+    }
+
+    private func openNewWindow(_ id: UInt64, nextTo mru: Window, _ workspace: Workspace) {
+        let data = workspace.skeletonBindingDataForNewWindow(nextTo: mru).orDie()
+        let newWindow = TestWindow.new(id: OpaqueWindowId(id), parent: workspace.floatingWindowsContainer)
+        newWindow.bind(to: data.parent, adaptiveWeight: data.adaptiveWeight, index: data.index)
+        workspace.normalizeContainers()
+    }
+
+    /// The main slot is nested: `v_tiles[h_tiles[1, v_accordion[others]], 2]`
+    @Test func testMove_nestedMainSlot_joinsAndLeaves() async {
+        let (workspace, windows) = skeletonWorkspace("v_tiles[h_tiles[1, v_accordion[others]], 2]", windows: 5)
+        let root = workspace.rootTilingContainer
+        assertEquals(root.layoutDescription, .v_tiles([.h_tiles([.window(0), .v_accordion([.window(1), .window(2), .window(3)])]), .window(4)]))
+
+        await move(windows[2], "left", workspace)
+        assertEquals(
+            root.layoutDescription,
+            .v_tiles([.h_tiles([.v_accordion([.window(0), .window(2)]), .v_accordion([.window(1), .window(3)])]), .window(4)]),
+        )
+        assertEquals(root.skeletonMainWindowIds, [0, 2])
+
+        await move(windows[2], "right", workspace)
+        assertEquals(root.layoutDescription, .v_tiles([.h_tiles([.window(0), .v_accordion([.window(2), .window(1), .window(3)])]), .window(4)]))
+        assertEquals(root.skeletonMainWindowIds, [0])
+    }
+
+    @Test func testMove_nestedMainSlot_onlyMainWindowSwaps() async {
+        let (workspace, windows) = skeletonWorkspace("v_tiles[h_tiles[1, v_accordion[others]], 2]", windows: 5)
+        await move(windows[0], "right", workspace)
+        assertEquals(
+            workspace.rootTilingContainer.layoutDescription,
+            .v_tiles([.h_tiles([.window(1), .v_accordion([.window(0), .window(2), .window(3)])]), .window(4)]),
+        )
+        assertEquals(workspace.rootTilingContainer.skeletonMainWindowIds, [1])
+    }
+
+    /// The main slot shares a nested container with slot `2`: `h_tiles[v_tiles[1, 2], v_accordion[others]]`
+    @Test func testMove_mainSlotInContainerWithOtherSlot_joins() async {
+        let (workspace, windows) = skeletonWorkspace("h_tiles[v_tiles[1, 2], v_accordion[others]]", windows: 5)
+        let root = workspace.rootTilingContainer
+        assertEquals(root.layoutDescription, .h_tiles([.v_tiles([.window(0), .window(1)]), .v_accordion([.window(2), .window(3), .window(4)])]))
+
+        await move(windows[2], "left", workspace)
+        // The moved window is bound next to the whole `v_tiles[1, 2]` container, after slot `2` in the visual order.
+        // The main slot takes the first two windows of the visual order, so window 1 (slot `2`) joins the main slot
+        // and the moved window 2 lands in slot `2`
+        withKnownIssue("Joining a main slot that shares a nested container with another slot pulls in the wrong window") {
+            assertEquals(
+                root.layoutDescription,
+                .h_tiles([.v_tiles([.h_accordion([.window(0), .window(2)]), .window(1)]), .v_accordion([.window(3), .window(4)])]),
+            )
+            assertEquals(root.skeletonMainWindowIds, [0, 2])
+        }
+    }
+
+    /// `v_tiles[1, h_accordion[others]]`
+    @Test func testMove_verticalSkeleton_joinsAndLeavesMainSlot() async {
+        let (workspace, windows) = skeletonWorkspace("v_tiles[1, h_accordion[others]]", windows: 4)
+        let root = workspace.rootTilingContainer
+        assertEquals(root.layoutDescription, .v_tiles([.window(0), .h_accordion([.window(1), .window(2), .window(3)])]))
+
+        await move(windows[2], "up", workspace)
+        assertEquals(root.layoutDescription, .v_tiles([.h_accordion([.window(0), .window(2)]), .h_accordion([.window(1), .window(3)])]))
+        assertEquals(globalFocus.windowOrNil?.windowId, 2)
+
+        await move(windows[2], "down", workspace)
+        assertEquals(root.layoutDescription, .v_tiles([.window(0), .h_accordion([.window(2), .window(1), .window(3)])]))
+    }
+
+    @Test func testMove_verticalSkeleton_leavingKeepsOtherMainWindows() async {
+        let (workspace, windows) = skeletonWorkspace("v_tiles[1, h_accordion[others]]", windows: 4)
+        await move(windows[2], "up", workspace)
+        await move(windows[0], "down", workspace)
+        assertEquals(
+            workspace.rootTilingContainer.layoutDescription,
+            .v_tiles([.window(2), .h_accordion([.window(0), .window(1), .window(3)])]),
+        )
+    }
+
+    @Test func testMove_verticalSkeleton_onlyMainWindowSwaps() async {
+        let (workspace, windows) = skeletonWorkspace("v_tiles[1, h_accordion[others]]", windows: 4)
+        await move(windows[0], "down", workspace)
+        assertEquals(
+            workspace.rootTilingContainer.layoutDescription,
+            .v_tiles([.window(1), .h_accordion([.window(0), .window(2), .window(3)])]),
+        )
+        assertEquals(workspace.rootTilingContainer.skeletonMainWindowIds, [1])
+    }
+
+    /// `others` comes before the main slot: `h_tiles[v_accordion[others], 1]`. A window opened while the main slot is
+    /// focused lands at the end of the stack, next to the main slot
+    @Test func testNewWindowNextToTheMainSlot_othersBeforeMainSlot() {
+        let (workspace, windows) = skeletonWorkspace("h_tiles[v_accordion[others], 1]", windows: 4)
+        let root = workspace.rootTilingContainer
+        assertEquals(root.layoutDescription, .h_tiles([.v_accordion([.window(0), .window(1), .window(2)]), .window(3)]))
+        assertEquals(config.workspaceLayout[name].orDie().root.othersFollowsMainSlot, false)
+
+        openNewWindow(9, nextTo: windows[3], workspace)
+        assertEquals(root.layoutDescription, .h_tiles([.v_accordion([.window(0), .window(1), .window(2), .window(9)]), .window(3)]))
+        assertEquals(root.skeletonMainWindowIds, [3])
+    }
+
+    @Test func testNewWindowNextToSeveralMainWindows_othersBeforeMainSlot() async {
+        let (workspace, windows) = skeletonWorkspace("h_tiles[v_accordion[others], 1]", windows: 4)
+        let root = workspace.rootTilingContainer
+        await move(windows[2], "right", workspace)
+        assertEquals(root.layoutDescription, .h_tiles([.v_accordion([.window(0), .window(1)]), .v_accordion([.window(2), .window(3)])]))
+
+        openNewWindow(9, nextTo: windows[3], workspace)
+        assertEquals(
+            root.layoutDescription,
+            .h_tiles([.v_accordion([.window(0), .window(1), .window(9)]), .v_accordion([.window(2), .window(3)])]),
+        )
+        assertEquals(root.skeletonMainWindowIds, [2, 3])
+    }
 }
 
 extension LayoutSkeleton.Node {
