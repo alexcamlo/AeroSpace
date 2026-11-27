@@ -46,10 +46,16 @@ extension LayoutSkeleton {
     ///
     /// Placeholder slot `1` (the main slot) takes `mainCount` windows. With more than one window, the slot becomes an
     /// accordion container with the orientation opposite to its parent's.
-    @MainActor func resolve(windows: [Window], mainCount: Int = 1) -> ResolvedLayoutSkeleton? {
+    @MainActor func resolve(windows: [Window], mainCount: Int) -> ResolvedLayoutSkeleton? {
+        let (node, placeholderToWindows) = resolveRoot(windows: windows, mainCount: mainCount)
+        guard case .container(let orientation, _, let children)? = node?.kind else { return nil }
+        return ResolvedLayoutSkeleton(orientation: orientation, children: children, mainWindows: placeholderToWindows[1] ?? [])
+    }
+
+    @MainActor private func resolveRoot(windows: [Window], mainCount: Int) -> (ResolvedLayoutNode?, [Int: [Window]]) {
         var index = 0
         var passedPlaceholders = 0
-        let (node, placeholderToWindows) = Self.resolveContainer(
+        return Self.resolveContainer(
             root,
             path: [],
             windows: windows,
@@ -58,8 +64,6 @@ extension LayoutSkeleton {
             passedPlaceholders: &passedPlaceholders,
             totalPlaceholders: totalSlots(mainCount: mainCount),
         )
-        guard case .container(let orientation, _, let children)? = node?.kind else { return nil }
-        return ResolvedLayoutSkeleton(orientation: orientation, children: children, mainWindows: placeholderToWindows[1] ?? [])
     }
 
     /// The number of windows that the placeholder slots take
@@ -69,19 +73,8 @@ extension LayoutSkeleton {
 
     /// The window that the given placeholder slot receives for the given visual order of windows.
     /// Used by `promote` to find the current master (the window in slot `1`).
-    @MainActor func windowInPlaceholder(_ number: Int, windows: [Window], mainCount: Int = 1) -> Window? {
-        var index = 0
-        var passedPlaceholders = 0
-        let (_, placeholderToWindows) = Self.resolveContainer(
-            root,
-            path: [],
-            windows: windows,
-            mainCount: mainCount,
-            index: &index,
-            passedPlaceholders: &passedPlaceholders,
-            totalPlaceholders: totalSlots(mainCount: mainCount),
-        )
-        return placeholderToWindows[number]?.first
+    @MainActor func windowInPlaceholder(_ number: Int, windows: [Window], mainCount: Int) -> Window? {
+        resolveRoot(windows: windows, mainCount: mainCount).1[number]?.first
     }
 
     @MainActor private static func resolveContainer(
@@ -194,10 +187,11 @@ extension TilingContainer {
         // weights keeps manual resizing intact: a resize changes the weights but neither the skeleton, the shape
         // nor the monitor, so the tree isn't rebuilt.
         let reference = getUserData(key: skeletonReferenceRectKey.self)
-        let isUpToDate = getUserData(key: skeletonSourceKey.self) == skeleton &&
-            reference?.width == rect.width && reference?.height == rect.height
-        // The slot memory and the main windows belong to the skeleton and the monitor they were recorded for
-        if !isUpToDate { _ = cleanUserData(key: skeletonMainWindowsKey.self) }
+        let isSameSkeleton = getUserData(key: skeletonSourceKey.self) == skeleton
+        let isUpToDate = isSameSkeleton && reference?.width == rect.width && reference?.height == rect.height
+        // The slot memory belongs to the skeleton and the monitor it was recorded for. The main windows belong to the
+        // skeleton only: they survive plugging or unplugging a display
+        if !isSameSkeleton { _ = cleanUserData(key: skeletonMainWindowsKey.self) }
         guard !windows.isEmpty,
               let resolved = skeleton.resolve(windows: windows, mainCount: skeletonMainCount(windows: windows)) else { return }
         forceOrientation(resolved.orientation)
@@ -315,7 +309,10 @@ extension TilingContainer {
     }
 
     /// Remembered siblings get their remembered share. The rest of the axis is split among the other siblings in
-    /// proportion to their skeleton weights
+    /// proportion to their skeleton weights. The other siblings together get at least the share they'd get if the
+    /// remembered shares and their skeleton weights were normalized together; the remembered shares are then scaled
+    /// down, keeping their proportions. Otherwise remembered shares that fill the axis (e.g. recorded before a new
+    /// window appeared in an empty slot) would leave no room for the other siblings
     private func rememberedShares(_ nodes: [ResolvedLayoutNode], _ memory: [[Int]: SkeletonSlotMemory]) -> [CGFloat] {
         let resolved = nodes.map { $0.weight ?? 1 }
         let remembered = nodes.map { $0.path.flatMap { memory[$0]?.share } }
@@ -323,8 +320,9 @@ extension TilingContainer {
         let restSum = zip(resolved, remembered).filter { $0.1 == nil }.reduce(0) { $0 + $1.0 }
         if rememberedSum == 0 { return resolved }
         if restSum == 0 { return remembered.map { ($0 ?? 0) / rememberedSum } }
-        if rememberedSum >= 1 { return resolved }
-        return zip(resolved, remembered).map { $0.1 ?? $0.0 / restSum * (1 - rememberedSum) }
+        let restShare = max(1 - rememberedSum, restSum / (rememberedSum + restSum))
+        let rememberedScale = (1 - restShare) / rememberedSum
+        return zip(resolved, remembered).map { $0.1.map { $0 * rememberedScale } ?? $0.0 / restSum * restShare }
     }
 }
 
