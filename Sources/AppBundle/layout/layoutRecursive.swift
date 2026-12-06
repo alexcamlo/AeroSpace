@@ -118,14 +118,29 @@ extension TilingContainer {
         var point = point
         var virtualPoint = virtual.topLeftCorner
 
-        let inhabitedChildren = inhabitedChildren
+        // A layout skeleton declares its slots: invisible ones (e.g. windows of a background macOS Space that are
+        // not reported alive yet) keep their space. Windows preserved outside of the skeleton have no weight.
+        // shortcut: a background native tab in a skeleton slot leaves an empty space, skip tabs if that shows up
+        let keepsInvisibleSpace = context.workspace.layoutSkeleton != nil
+        let spacedChildren = keepsInvisibleSpace
+            ? children.filter { $0.tilingTreeNodeCasesOrDie().isInhabited || $0.getWeight(orientation) > 0 }
+            : inhabitedChildren
 
-        guard let delta = ((orientation == .h ? width : height) - CGFloat(inhabitedChildren.sumOfDouble { $0.getWeight(orientation) }))
-            .div(inhabitedChildren.count) else { return }
+        guard let delta = ((orientation == .h ? width : height) - CGFloat(spacedChildren.sumOfDouble { $0.getWeight(orientation) }))
+            .div(spacedChildren.count) else { return }
 
-        let lastIndex = inhabitedChildren.indices.last
-        for (i, child) in inhabitedChildren.enumerated() {
-            child.setWeight(orientation, child.getWeight(orientation) + delta)
+        // Otherwise invisible siblings keep their share through their weight: don't persist weights stretched over
+        // the visible siblings, or the share is lost when the invisible windows come back
+        let persistWeights = keepsInvisibleSpace || inhabitedChildren.count == children.count
+        let lastIndex = spacedChildren.indices.last
+        for (i, child) in spacedChildren.enumerated() {
+            let weight = child.getWeight(orientation) + delta
+            if persistWeights { child.setWeight(orientation, weight) }
+            guard child.tilingTreeNodeCasesOrDie().isInhabited else {
+                virtualPoint = virtualPoint.addingOffset(orientation, weight)
+                point = point.addingOffset(orientation, weight)
+                continue
+            }
             let rawGap = context.resolvedGaps.inner.get(orientation).toDouble()
             // Gaps. Consider 4 cases:
             // 1. Multiple children. Layout first child
@@ -135,18 +150,18 @@ extension TilingContainer {
             let gap = rawGap - (i == 0 ? rawGap / 2 : 0) - (i == lastIndex ? rawGap / 2 : 0)
             try await child.layoutRecursive(
                 i == 0 ? point : point.addingOffset(orientation, rawGap / 2),
-                width: orientation == .h ? child.hWeight - gap : width,
-                height: orientation == .v ? child.vWeight - gap : height,
+                width: orientation == .h ? weight - gap : width,
+                height: orientation == .v ? weight - gap : height,
                 virtual: Rect(
                     topLeftX: virtualPoint.x,
                     topLeftY: virtualPoint.y,
-                    width: orientation == .h ? child.hWeight : width,
-                    height: orientation == .v ? child.vWeight : height,
+                    width: orientation == .h ? weight : width,
+                    height: orientation == .v ? weight : height,
                 ),
                 context,
             )
-            virtualPoint = orientation == .h ? virtualPoint.addingXOffset(child.hWeight) : virtualPoint.addingYOffset(child.vWeight)
-            point = orientation == .h ? point.addingXOffset(child.hWeight) : point.addingYOffset(child.vWeight)
+            virtualPoint = virtualPoint.addingOffset(orientation, weight)
+            point = point.addingOffset(orientation, weight)
         }
     }
 

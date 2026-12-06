@@ -192,6 +192,11 @@ extension TilingContainer {
         // The slot memory belongs to the skeleton and the monitor it was recorded for. The main windows belong to the
         // skeleton only: they survive plugging or unplugging a display
         if !isSameSkeleton { _ = cleanUserData(key: skeletonMainWindowsKey.self) }
+        // Returning from a native fullscreen Space, apps report their windows alive one by one. Wait for invisible
+        // main windows, or their slot would go to another window.
+        // shortcut: a main window that becomes a background native tab pauses the skeleton until it's back or closed
+        let main = skeletonMainWindowIds
+        if allLeafWindowsRecursive.contains(where: { main.contains($0.windowId) && !$0.lifeStatus.isInhabited }) { return }
         guard !windows.isEmpty,
               let resolved = skeleton.resolve(windows: windows, mainCount: skeletonMainCount(windows: windows)) else { return }
         forceOrientation(resolved.orientation)

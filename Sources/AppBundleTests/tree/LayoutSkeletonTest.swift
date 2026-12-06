@@ -620,6 +620,41 @@ struct LayoutSkeletonTest {
         assertShare(root.children[2], of: root.children, 0.25)
     }
 
+    /// Returning from a native fullscreen Space, apps report their windows alive one by one. A pass where the main
+    /// window is still invisible must not hand its slot to another window
+    @Test func testNormalize_invisibleMainWindowKeepsItsSlot() async throws {
+        let (workspace, windows) = twoPaneWorkspace()
+        let root = workspace.rootTilingContainer
+        resizeMaster(root, share: 0.7)
+        workspace.normalizeContainers()
+        try await workspace.layoutWorkspace()
+
+        windows[0].lifeStatus = .invisible
+        workspace.normalizeContainers()
+        try await workspace.layoutWorkspace() // Must not hand the main window's share to the visible siblings
+        windows[0].lifeStatus = .alive
+        workspace.normalizeContainers()
+        try await workspace.layoutWorkspace()
+        assertEquals(root.layoutDescription, .h_tiles([.window(0), .v_accordion([.window(1), .window(2), .window(3)])]))
+        assertShare(root.children[0], of: root.children, 0.7)
+    }
+
+    /// Returning from a native fullscreen Space, the main window may be alive before the stack. It must keep its
+    /// width instead of stretching over the stack for a moment
+    @Test func testLayout_invisibleStackKeepsItsSpace() async throws {
+        let (workspace, windows) = twoPaneWorkspace()
+        let root = workspace.rootTilingContainer
+        resizeMaster(root, share: 0.7)
+        workspace.normalizeContainers()
+        try await workspace.layoutWorkspace()
+        let mainWidth = try #require(windows[0].lastAppliedLayoutPhysicalRect).width
+
+        windows.dropFirst().forEach { $0.lifeStatus = .invisible }
+        workspace.normalizeContainers()
+        try await workspace.layoutWorkspace()
+        assertApproximatelyEqual(try #require(windows[0].lastAppliedLayoutPhysicalRect).width, mainWidth)
+    }
+
     // MARK: - Main slot with several windows
 
     /// `h_tiles[0, v_accordion[1, 2, 3]]`
